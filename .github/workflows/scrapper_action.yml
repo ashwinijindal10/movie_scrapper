@@ -1,3 +1,35 @@
+name: Seed movies
+run-name: Seed movies · ${{ inputs.source }} · ${{ inputs.request_id || github.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Output name, for example filmzilla
+        required: true
+        type: string
+      seed_url:
+        description: Listing URL or URL template containing {page}
+        required: true
+        type: string
+      start_page:
+        description: Starting page for paginated listings
+        default: 1
+        type: number
+      max_pages:
+        description: Maximum pages to fetch (0 for all discovered pages)
+        default: 1
+        type: number
+      limit:
+        description: Maximum titles to collect (0 for all)
+        default: 0
+        type: number
+      request_id:
+        description: Request ID supplied by n8n to match the result
+        type: string
+
+permissions:
+  contents: write
 
 concurrency:
   group: seed-movies-results
