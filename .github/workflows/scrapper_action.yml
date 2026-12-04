@@ -1,0 +1,113 @@
+
+concurrency:
+  group: seed-movies-results
+  queue: max
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install parser dependencies
+        run: python -m pip install requests beautifulsoup4
+
+      - name: Run parser and build result
+        env:
+          SOURCE: ${{ inputs.source }}
+          SEED_URL: ${{ inputs.seed_url }}
+          START_PAGE: ${{ inputs.start_page }}
+          MAX_PAGES: ${{ inputs.max_pages }}
+          MOVIE_LIMIT: ${{ inputs.limit }}
+          REQUEST_ID: ${{ inputs.request_id || github.run_id }}
+        run: |
+          python - <<'PY'
+          import csv
+          import json
+          import os
+          import re
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          from parse_movies import ScraperConfig, scrape_all
+
+          source = os.environ["SOURCE"]
+          if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", source):
+              raise SystemExit("source must be a lowercase name such as filmzilla")
+
+          url = os.environ["SEED_URL"].strip()
+          parts = urlsplit(url)
+          if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
+              raise SystemExit("seed_url must be an HTTP(S) URL without credentials")
+
+          start_page, max_pages, limit = (
+              int(os.environ[key]) for key in ("START_PAGE", "MAX_PAGES", "MOVIE_LIMIT")
+          )
+          if start_page < 1 or min(max_pages, limit) < 0:
+              raise SystemExit("start_page must be positive and max_pages and limit must be nonnegative")
+
+          output_dir = Path(os.environ["RUNNER_TEMP"])
+          csv_path = output_dir / "parsed-movies.csv"
+          config = ScraperConfig(url, start_page=start_page, max_pages=max_pages,
+                                 limit=limit, delay=0.5, max_workers=2, output=str(csv_path))
+          if "{page}" in parts.path:
+              config.url_template = url
+          elif re.search(r"/\d+\.html$", parts.path):
+              config.url_template = parts._replace(
+                  path=re.sub(r"/\d+\.html$", "/{page}.html", parts.path)
+              ).geturl()
+          elif parts.path.endswith(".html"):
+              config.url_template = url
+              config.max_pages = 1
+
+          scrape_all(config)
+          if not csv_path.is_file():
+              raise SystemExit("Parser did not produce a CSV result")
+          with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+              movies = list(csv.DictReader(stream))
+          if not movies:
+              raise SystemExit("Parser found no rows. The previous published result was preserved.")
+
+          result = {
+              "source": source,
+              "request_id": os.environ["REQUEST_ID"],
+              "generated_at": datetime.now(timezone.utc).isoformat(),
+              "movies": movies,
+          }
+          (output_dir / "movie-result.json").write_text(
+              json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+
+      - name: Publish source JSON to results branch
+        env:
+          SOURCE: ${{ inputs.source }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          worktree="$RUNNER_TEMP/movie-results"
+          git worktree add --detach "$worktree" HEAD
+          if git ls-remote --exit-code --heads origin refs/heads/results >/dev/null; then
+            git -C "$worktree" fetch origin refs/heads/results
+            git -C "$worktree" switch --detach FETCH_HEAD
+          else
+            status=$?
+            if [ "$status" -ne 2 ]; then
+              exit "$status"
+            fi
+            git -C "$worktree" switch --orphan results
+          fi
+
+          file="output/${SOURCE}_data.json"
+          mkdir -p "$worktree/output"
+          cp "$RUNNER_TEMP/movie-result.json" "$worktree/$file"
+          git -C "$worktree" add -- "$file"
+          git -C "$worktree" commit -m "Publish movie results for $SOURCE"
+          git -C "$worktree" push origin HEAD:refs/heads/results
