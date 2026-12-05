@@ -9,9 +9,9 @@
       "category": "Unofficial Hollywood Hindi Dubbed Movie",
       "genres": "Action, Drama, Horror",
       "loc": "[{\"type\": \"480p\", \"source\": \"https://www.filmyzilla94.com/server/29710/Sinners-(2025)-480p-HDCAM.mkv.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/w7k/server_1/\", \"https://www.filmyzilla94.com/verified/w7k/server_2/\"]}, {\"type\": \"720p\", \"source\": \"https://www.filmyzilla94.com/server/29709/Sinners-(2025)-720p-HDCAM.mkv.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/w7j/server_2/\", \"https://www.filmyzilla94.com/verified/w7j/server_1/\"]}, {\"type\": \"1080p\", \"source\": \"https://www.filmyzilla94.com/server/29708/Sinners-(2025)-1080p-HDCAM.mkv.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/w7i/server_1/\", \"https://www.filmyzilla94.com/verified/w7i/server_2/\"]}]",
-      "S.No.": 2,
+      "S.No.": 1,
       "first_seen": "2026-12-05T13:46:43.509391+00:00",
-      "last_updated": "2026-12-05T14:20:00.247647+00:00"
+      "last_updated": "2026-12-05T14:20:19.901573+00:00"
     },
     {
       "name": "Operation Raavan (2024) Hindi Dubbed (WEBRip)",
@@ -22,9 +22,9 @@
       "category": "Unofficial Hollywood Hindi Dubbed Movie",
       "genres": "Crime,",
       "loc": "[{\"type\": \"480p\", \"source\": \"https://www.filmyzilla94.com/server/28690/Operation-Raavan-(2024)-Hindi-Dubbed-480p-WEBRip.mkv.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/we8/server_1/\", \"https://www.filmyzilla94.com/verified/we8/server_2/\"]}, {\"type\": \"720p\", \"source\": \"https://www.filmyzilla94.com/server/28689/Operation-Raavan-(2024)-Hindi-Dubbed-720p-WEBRip.mkv.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/we7/server_1/\", \"https://www.filmyzilla94.com/verified/we7/server_2/\"]}, {\"type\": \"1080p\", \"source\": \"https://www.filmyzilla94.com/server/28688/Operation-Raavan-(2024)-Hindi-Dubbed-1080p-WEBRip.mkv.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/we6/server_1/\", \"https://www.filmyzilla94.com/verified/we6/server_2/\"]}]",
-      "S.No.": 1,
+      "S.No.": 2,
       "first_seen": "2026-12-05T13:46:43.509391+00:00",
-      "last_updated": "2026-12-05T14:20:00.247647+00:00"
+      "last_updated": "2026-12-05T14:20:19.901573+00:00"
     },
     {
       "name": "Float (2023) Hindi Dubbed (Web-DL)",
@@ -61,9 +61,9 @@
       "category": "Unofficial Hollywood Hindi Dubbed Movie",
       "genres": "Action,",
       "loc": "[{\"type\": \"480p\", \"source\": \"https://www.filmyzilla94.com/server/27634/Cash-Out-(2024)-Hindi-Dubbed-480p-BluRay.mp4.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/vlw/server_2/\", \"https://www.filmyzilla94.com/verified/vlw/server_1/\"]}, {\"type\": \"720p\", \"source\": \"https://www.filmyzilla94.com/server/27633/Cash-Out-(2024)-Hindi-Dubbed-720p-BluRay.mp4.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/vlv/server_1/\", \"https://www.filmyzilla94.com/verified/vlv/server_2/\"]}]",
-      "S.No.": 5,
+      "S.No.": 6,
       "first_seen": "2026-12-05T13:46:43.509391+00:00",
-      "last_updated": "2026-12-05T14:20:00.247647+00:00"
+      "last_updated": "2026-12-05T14:20:19.901573+00:00"
     },
     {
       "name": "Dancing Village The Curse Begins (2024) Hindi Dubbed (Web-DL)",
@@ -74,9 +74,9 @@
       "category": "Unofficial Hollywood Hindi Dubbed Movie",
       "genres": "Horror,  Mystery,  Thriller,",
       "loc": "[{\"type\": \"480p\", \"source\": \"https://www.filmyzilla94.com/server/27590/Dancing-Village-The-Curse-Begins-(2024)-Hindi-Dubbed-480p-Web-DL.mp4.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/vko/server_1/\", \"https://www.filmyzilla94.com/verified/vko/server_2/\"]}, {\"type\": \"720p\", \"source\": \"https://www.filmyzilla94.com/server/27589/Dancing-Village-The-Curse-Begins-(2024)-Hindi-Dubbed-720p-Web-DL.mp4.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/vkn/server_2/\", \"https://www.filmyzilla94.com/verified/vkn/server_1/\"]}]",
-      "S.No.": 6,
+      "S.No.": 5,
       "first_seen": "2026-12-05T13:46:43.509391+00:00",
-      "last_updated": "2026-12-05T14:20:00.247647+00:00"
+      "last_updated": "2026-12-05T14:20:19.901573+00:00"
     },
     {
       "name": "The Dive (2023) Hindi Dubbed (Web-DL)",
@@ -133,8 +133,8 @@
   ],
   "source": "unofficial-hollywood-hindi-dubbed",
   "request_id": "n8n-47-12",
-  "generated_at": "2026-12-05T14:20:00.247647+00:00",
+  "generated_at": "2026-12-05T14:20:19.901573+00:00",
   "total_movies": 10,
   "new_movies": 0,
-  "updated_movies": 8
+  "updated_movies": 4
 }
