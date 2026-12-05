@@ -35,9 +35,9 @@
       "category": "Unofficial Hollywood Hindi Dubbed Movie",
       "genres": "Drama,  Romance,",
       "loc": "[{\"type\": \"480p\", \"source\": \"https://www.filmyzilla94.com/server/27756/Float-(2023)-Hindi-Dubbed-480p-Web-DL.mp4.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/vpa/server_1/\", \"https://www.filmyzilla94.com/verified/vpa/server_2/\"]}, {\"type\": \"720p\", \"source\": \"https://www.filmyzilla94.com/server/27755/Float-(2023)-Hindi-Dubbed-720p-Web-DL.mp4.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/vo9/server_1/\", \"https://www.filmyzilla94.com/verified/vo9/server_2/\"]}]",
-      "S.No.": 3,
+      "S.No.": 4,
       "first_seen": "2026-12-05T13:46:43.509391+00:00",
-      "last_updated": "2026-12-05T13:57:10.209948+00:00"
+      "last_updated": "2026-12-05T13:57:26.120223+00:00"
     },
     {
       "name": "The Forge (2024) Hindi Dubbed (Web-DL)",
@@ -48,9 +48,9 @@
       "category": "Unofficial Hollywood Hindi Dubbed Movie",
       "genres": "Drama,  Family,",
       "loc": "[{\"type\": \"480p\", \"source\": \"https://www.filmyzilla94.com/server/28031/The-Forge-(2024)-Hindi-Dubbed-480p-Web-DL.mp4.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/vwx/server_1/\", \"https://www.filmyzilla94.com/verified/vwx/server_2/\"]}, {\"type\": \"720p\", \"source\": \"https://www.filmyzilla94.com/server/28030/The-Forge-(2024)-Hindi-Dubbed-720p-Web-DL.mp4.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/vww/server_1/\", \"https://www.filmyzilla94.com/verified/vww/server_2/\"]}, {\"type\": \"1080p\", \"source\": \"https://www.filmyzilla94.com/server/28029/The-Forge-(2024)-Hindi-Dubbed-1080p-Web-DL.mp4.html\", \"servers\": [\"https://www.filmyzilla94.com/verified/vwv/server_2/\", \"https://www.filmyzilla94.com/verified/vwv/server_1/\"]}]",
-      "S.No.": 4,
+      "S.No.": 3,
       "first_seen": "2026-12-05T13:46:43.509391+00:00",
-      "last_updated": "2026-12-05T13:57:10.209948+00:00"
+      "last_updated": "2026-12-05T13:57:26.120223+00:00"
     },
     {
       "name": "Cash Out (2024) Hindi Dubbed (BluRay)",
@@ -133,8 +133,8 @@
   ],
   "source": "unofficial-hollywood-hindi-dubbed",
   "request_id": "n8n-47-12",
-  "generated_at": "2026-12-05T13:57:10.209948+00:00",
+  "generated_at": "2026-12-05T13:57:26.120223+00:00",
   "total_movies": 10,
   "new_movies": 0,
-  "updated_movies": 10
+  "updated_movies": 2
 }
