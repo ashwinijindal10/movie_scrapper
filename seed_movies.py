@@ -126,9 +126,17 @@ def extract_movie_details(session, movie_url, config):
 def parse_listing_page_movies(soup, base_url):
     """Extracts base metadata from movie listing elements."""
     movies = []
-    for link in soup.select('a[href*="/movie/"], a[href*="/show/"]'):
+    for link in soup.select("a[href]"):
+        target = urlsplit(urljoin(base_url, link["href"]))
+        if target.hostname != urlsplit(base_url).hostname or target.scheme not in ("http", "https"):
+            continue
+        if not re.search(r"/(?:movies?|shows?|tv[-_]?shows?|web[-_]?series|series|episodes?)/[^/]", target.path, re.I):
+            continue
         text = " ".join(link.stripped_strings)
-        if "Starcast" not in text and "Cast" not in text:
+        image = link.find("img")
+        title = re.split(r"\b(?:star\s*cast|cast|language|length)\s*:", text, flags=re.I)[0].strip()
+        title = title or link.get("title") or (image and image.get("alt"))
+        if not title:
             continue
 
         def field(pattern):
@@ -139,7 +147,7 @@ def parse_listing_page_movies(soup, base_url):
         movie_url = urljoin(base_url, href)
 
         movies.append({
-            "name": re.split(r"Starcast|Cast", text, flags=re.IGNORECASE)[0].strip(),
+            "name": title,
             "url": movie_url,
             "cast": field(r"(?:Starcast|Cast)\s*:\s*(.*?)\s+Language\s*:"),
             "language": field(r"Language\s*:\s*(.*?)\s+Length\s*:"),
@@ -195,7 +203,13 @@ def scrape_all(config):
         return False
 
     # Parse the starting page
-    add_raw_items(parse_listing_page_movies(first_soup, first_url))
+    add_raw_items(parse_listing_page_movies(first_soup, first_response.url))
+    if not raw_movies_list:
+        from collections import Counter
+        links = first_soup.select("a[href]")
+        paths = Counter(urlsplit(a["href"]).path.strip("/").split("/")[0][:40] for a in links)
+        title = first_soup.title.get_text(strip=True)[:90] if first_soup.title else "(none)"
+        print(f"[diagnostic] HTTP {first_response.status_code}, title={title!r}, links={len(links)}, path prefixes={paths.most_common(10)!r}", flush=True)
 
     # Collect list references sequentially to respect the pagination route
     for page in range(config.start_page + 1, end_page + 1):
@@ -247,6 +261,52 @@ def scrape_all(config):
     return processed_movies
 
 
+def movie_key(name):
+    return " ".join(name.split()).lower()
+
+
+def merge_catalog(previous, movies, source, request_id, now):
+    if previous.get("source", source) != source:
+        raise ValueError("Catalog source mismatch")
+    catalog = {}
+    defaults = dict(name="", url="", cast="", language="", length="",
+                    category="Unknown", genres="", loc="[]")
+
+    def add(row):
+        key = movie_key(row.get("name") or row.get("Name") or "")
+        if not key:
+            raise ValueError("Missing movie name")
+        old = catalog.get(key, {})
+        merged = {**defaults, **old}
+        for field, value in row.items():
+            if value in (None, "", [], "[]", "Unknown") and merged.get(field):
+                continue
+            if field == "loc" and isinstance(value, list):
+                value = json.dumps(value, ensure_ascii=False)
+            merged[field] = value
+        merged["name"] = old.get("name") or row.get("name") or row["Name"]
+        merged["first_seen"] = old.get("first_seen") or row.get("first_seen") or previous.get("generated_at") or now
+        merged.setdefault("last_updated", previous.get("generated_at") or now)
+        catalog[key] = merged
+
+    for row in previous["movies"]:
+        add(row)
+    before = catalog.copy()
+    for row in movies:
+        add(row)
+    updated = 0
+    for key, row in catalog.items():
+        if key in before and row != before[key]:
+            updated += 1
+            row["last_updated"] = now
+        elif key not in before:
+            row["first_seen"] = row["last_updated"] = now
+    return {**previous, "source": source, "request_id": request_id,
+            "generated_at": now, "total_movies": len(catalog),
+            "new_movies": len(catalog) - len(before), "updated_movies": updated,
+            "movies": list(catalog.values())}
+
+
 def main():
     source = os.environ["SOURCE"]
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", source):
@@ -280,12 +340,10 @@ def main():
     if not movies:
         raise SystemExit("Parser found no rows. The previous published result was preserved.")
 
-    result = {
-        "source": source,
-        "request_id": os.environ["REQUEST_ID"],
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "movies": movies,
-    }
+    path = Path("output") / f"{source}_data.json"
+    previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"movies": []}
+    result = merge_catalog(previous, movies, source, os.environ["REQUEST_ID"],
+                           datetime.now(timezone.utc).isoformat())
     (output_dir / "movie-result.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
