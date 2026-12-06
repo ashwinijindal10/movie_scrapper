@@ -125,7 +125,10 @@ def main():
     url = urlsplit(base)
     if url.scheme != REQUIRED_SCHEME or not url.hostname or url.username is not None or url.path or url.query or url.fragment:
         raise SystemExit('IMDB_API_URL must be an HTTPS origin without a path')
-    username, _, password = IMDB_API_AUTH.partition(AUTH_SEPARATOR)
+    username, _, password = IMDB_API_AUTH.rstrip("\r\n").partition(AUTH_SEPARATOR)
+    username = username.strip()
+    if username.startswith(('"', "'")) or username.endswith(chr(92)):
+        raise SystemExit("Use username|password without wrapping quotes or a backslash before |")
     if not username.strip() or not password:
         raise SystemExit('Set IMDB_API_AUTH to username|password')
     login = LOGIN_PATH
@@ -136,7 +139,18 @@ def main():
     def post(path, body):
         r = session.post(base+path,json=body,timeout=LOGIN_TIMEOUT,allow_redirects=FOLLOW_REDIRECTS)
         if not 200 <= r.status_code < 300:
-            raise RuntimeError(f'MRS {path} HTTP {r.status_code}')
+            info = {k: r.headers.get(k, "-")[:100] for k in
+                    ("Server", "Content-Type", "CF-Ray", "CF-Mitigated")}
+            text = r.text.lower()
+            if info["CF-Mitigated"] == "challenge" or "cf-chl-" in text:
+                reason = "Cloudflare challenge"
+            elif "cloudflare" in text and "blocked" in text:
+                reason = "Possible Cloudflare block"
+            elif "access denied" in text or "invalid credentials" in text:
+                reason = "Access denied by responding service"
+            else:
+                reason = "Origin of denial unconfirmed"
+            raise RuntimeError(f"Login HTTP {r.status_code} at {url.hostname}{path} | {reason} | {info}")
         return r.json()
 
     def auth():
@@ -175,6 +189,9 @@ def main():
         path=sync+'/'+KEY_SEPARATOR.join(quote(str(v),safe='') for v in (k,y,i))
         request(UPSERT_METHOD,path,json={KIND:kind, RATING:float(rating), VOTES:votes})
 
+    print("Checking REST login before downloading IMDb files")
+    auth()
+    print("Login succeeded")
     with tempfile.TemporaryDirectory() as tmp:
         folder=Path(tmp)
         for name in (RATINGS_FILE,TITLES_FILE):
@@ -189,7 +206,6 @@ def main():
                 except requests.RequestException:
                     if attempt == MAX_ATTEMPTS-1: raise
                     time.sleep(BACKOFF_BASE**attempt)
-        auth()
         old={}
         offset=0
         while True:
