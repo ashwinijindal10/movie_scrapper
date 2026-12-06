@@ -178,7 +178,20 @@ def main():
                 if r.status_code in SUCCESS_CODES:
                     return r.json() if r.content else {}
                 if r.status_code not in RETRY_CODES:
-                    raise RuntimeError(f'{method} catalog HTTP {r.status_code}. Check path and grants.')
+                    ray = r.headers.get("CF-Ray", "-")
+                    mitigation = r.headers.get("CF-Mitigated", "-")
+                    mime = r.headers.get("Content-Type", "-").split(";")[0]
+                    reason = "Cloudflare challenge" if mitigation == "challenge" else "Check proxy events and REST permissions"
+                    if "json" in mime:
+                        try:
+                            error = r.json()
+                            if isinstance(error, dict):
+                                code = str(error.get("code", error.get("errorCode", "")))
+                                if code.isdecimal() and len(code)<10:
+                                    reason += f" | API code={code}"
+                        except ValueError:
+                            pass
+                    raise RuntimeError(f"{method} {sync} HTTP {r.status_code} | {reason} | Content-Type={mime} CF-Ray={ray} CF-Mitigated={mitigation}")
             except requests.RequestException:
                 if attempt == MAX_ATTEMPTS - 1: raise
             time.sleep(BACKOFF_BASE**attempt)
@@ -236,7 +249,14 @@ def main():
             stream=matches(folder)
             for batch in iter(lambda:list(itertools.islice(stream, BATCH_SIZE)),[]):
                 todo=[r for r in batch if old.get(r[:3])!=(r[3],float(r[4]),r[5])]
-                for _ in pool.map(put,todo): changed+=1
+                if todo and changed == 0:
+                    print("Checking write access with first real upsert")
+                    put(todo.pop(0))
+                    changed += 1
+                    print("First upsert succeeded")
+                for start in range(0, len(todo), MAX_WORKERS):
+                    for _ in pool.map(put, todo[start:start + MAX_WORKERS]):
+                        changed += 1
                 total+=len(batch)
                 if total % LOG_INTERVAL==0: print('Checked',total,'upserted',changed)
         if not total: raise ValueError('No matching titles')
