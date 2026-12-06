@@ -1,7 +1,7 @@
 """Monthly IMDb synchronization through MySQL REST Service."""
 import os
 
-SCRIPT_VERSION = "mrs-diagnostic-5"
+SCRIPT_VERSION = "mrs-validated-7"
 
 # ===== CONFIGURATION AND CONSTANTS =====
 # API origin example: https://imdb-api.bringmyworld.tech
@@ -86,8 +86,20 @@ USERNAME_FIELD = "username"
 PASSWORD_FIELD = "password"
 APP_FIELD = "authApp"
 SESSION_FIELD = "sessionType"
+ID_PATTERN = r"tt[0-9]{7,18}"
+YEAR_PATTERN = r"[1-9][0-9]{3}"
+RATING_PATTERN = r"(?:[1-9](?:[.][0-9])?|10(?:[.]0)?)"
+VOTES_PATTERN = r"[0-9]{1,10}"
+MAX_VOTES = 4294967295
+FIELDS = (TITLE_KEY, YEAR, IMDB_ID, KIND, RATING, VOTES)
+STAGE_SQL = "CREATE TABLE staged(k TEXT,y INTEGER,i TEXT,t TEXT,r REAL,v INTEGER, PRIMARY KEY(k,y,i)) WITHOUT ROWID"
+ADD_SQL = "INSERT INTO staged VALUES (?,?,?,?,?,?)"
+SCAN_SQL = "SELECT k,y,i,t,r,v FROM staged"
 # ===== END CONFIGURATION =====
 
+import re
+from decimal import Decimal
+from contextlib import closing
 import csv
 import gzip
 import itertools
@@ -100,26 +112,82 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-def key(s):
-    return ' '.join(''.join(c if c.isalnum() else ' ' for c in unicodedata.normalize(NORMALIZATION,s).lower() if not unicodedata.category(c).startswith(MARK_PREFIX)).split())
+def key(text):
+    normalized = unicodedata.normalize(NORMALIZATION, text).lower()
+    cleaned = "".join(c if c.isalnum() else " " for c in normalized
+                      if not unicodedata.category(c).startswith(MARK_PREFIX))
+    return " ".join(cleaned.split())
 
-def rows(path):
-    with gzip.open(path,'rt',encoding=ENCODING,newline='') as stream:
-        yield from csv.DictReader(stream,delimiter=DELIMITER,quoting=csv.QUOTE_NONE)
+
+def check_rating(i, rating, votes):
+    if not isinstance(i, str) or not re.fullmatch(ID_PATTERN, i):
+        raise ValueError("Invalid IMDb ID")
+    if not re.fullmatch(RATING_PATTERN, str(rating)):
+        raise ValueError(f"Invalid rating for {i}")
+    if not re.fullmatch(VOTES_PATTERN, str(votes)) or int(votes) > MAX_VOTES:
+        raise ValueError(f"Invalid vote count for {i}")
+    return i, float(Decimal(str(rating))), int(votes)
+
+
+def validate(row):
+    k, y, i, kind, rating, votes = row
+    if not isinstance(k, str) or not 0 < len(k) <= MAX_TITLE_LENGTH or key(k) != k:
+        raise ValueError("Invalid normalized title key")
+    if not re.fullmatch(YEAR_PATTERN, str(y)) or kind not in TITLE_TYPES:
+        raise ValueError("Invalid release year or title type")
+    return (k, int(y), i, kind, *check_rating(i, rating, votes)[1:])
+
+
+def payload(row):
+    # The URL and JSON body must always carry identical primary keys.
+    values = validate(row)
+    suffix = KEY_SEPARATOR.join(quote(str(v), safe="") for v in values[:3])
+    return SYNC_PATH.rstrip("/") + "/" + suffix, dict(zip(FIELDS, values, strict=True))
+
+
+def rows(path, required):
+    with gzip.open(path, "rt", encoding=ENCODING, newline="") as stream:
+        reader = csv.DictReader(stream, delimiter=DELIMITER, quoting=csv.QUOTE_NONE)
+        headers = reader.fieldnames or []
+        if len(headers) != len(set(headers)) or not set(required).issubset(headers):
+            raise ValueError(f"Unexpected headers in {path.name}")
+        for row in reader:
+            if None in row or None in row.values():
+                raise ValueError(f"Malformed {path.name} line {reader.line_num}")
+            yield row
+
 
 def matches(folder):
-    with sqlite3.connect(folder/INDEX_FILE) as db:
+    with closing(sqlite3.connect(folder / INDEX_FILE)) as db:
         db.execute(CREATE_INDEX_SQL)
-        db.executemany(INSERT_RATING_SQL,((r[ID_FIELD],r[SCORE_FIELD],int(r[VOTE_FIELD])) for r in rows(folder/RATINGS_FILE)))
+        ratings = rows(folder / RATINGS_FILE, (ID_FIELD, SCORE_FIELD, VOTE_FIELD))
+        db.executemany(INSERT_RATING_SQL, (check_rating(r[ID_FIELD], r[SCORE_FIELD],
+                                                     r[VOTE_FIELD]) for r in ratings))
         db.commit()
-        for t in rows(folder/TITLES_FILE):
-            if t[TYPE_FIELD] not in TITLE_TYPES or not t[YEAR_FIELD].isdigit():
+        for t in rows(folder / TITLES_FILE, (ID_FIELD, TYPE_FIELD, YEAR_FIELD, *TITLE_FIELDS)):
+            if t[TYPE_FIELD] not in TITLE_TYPES or t[YEAR_FIELD] == MISSING_VALUE:
                 continue
-            r=db.execute(LOOKUP_RATING_SQL,(t[ID_FIELD],)).fetchone()
-            if r:
-                for name in sorted({key(t[k]) for k in TITLE_FIELDS if t[k]!=MISSING_VALUE}):
-                    if name and len(name)<= MAX_TITLE_LENGTH:
-                        yield (name,int(t[YEAR_FIELD]),t[ID_FIELD],t[TYPE_FIELD],*r)
+            rating = db.execute(LOOKUP_RATING_SQL, (t[ID_FIELD],)).fetchone()
+            if not rating:
+                continue
+            names = {key(t[field]) for field in TITLE_FIELDS if t[field] != MISSING_VALUE}
+            for name in sorted(names):
+                if name and len(name) <= MAX_TITLE_LENGTH:
+                    yield validate((name, t[YEAR_FIELD], t[ID_FIELD], t[TYPE_FIELD], *rating))
+
+
+def stage(folder):
+    # Exhaust both gzip streams and verify all candidate rows before the first PUT.
+    with closing(sqlite3.connect(folder / "stage.db")) as db:
+        db.execute(STAGE_SQL)
+        db.executemany(ADD_SQL, matches(folder))
+        db.commit()
+        count = db.execute("SELECT COUNT(*) FROM staged").fetchone()[0]
+        if not count:
+            raise ValueError("No matching titles")
+        print("Validated title keys:", count)
+        yield from db.execute(SCAN_SQL)
+
 
 def main():
     import requests
@@ -205,7 +273,14 @@ def main():
                         if token==session.headers[AUTH_HEADER]: auth()
                     continue
                 if r.status_code in SUCCESS_CODES:
-                    return r.json() if r.content else {}
+                    if method == UPSERT_METHOD and not r.content:
+                        return {}
+                    if "html" in r.headers.get("Content-Type", "").lower():
+                        raise RuntimeError("Unexpected HTML response from catalog")
+                    try:
+                        return r.json()
+                    except ValueError:
+                        raise RuntimeError("Expected JSON from catalog") from None
                 delay = r.headers.get("Retry-After", "")
             except requests.RequestException as exc:
                 print(f"{method} attempt {attempt+1}: {type(exc).__name__}", flush=True)
@@ -215,10 +290,15 @@ def main():
             time.sleep(min(120,int(delay)) if delay.isdigit() else BACKOFF_BASE**attempt)
         raise RuntimeError(f'{method} did not complete after {MAX_ATTEMPTS} attempts')
 
-    def put(row):
-        k,y,i,kind,rating,votes=row
-        path=sync+'/'+KEY_SEPARATOR.join(quote(str(v),safe='') for v in (k,y,i))
-        request(UPSERT_METHOD,path,json={KIND:kind, RATING:float(rating), VOTES:votes})
+    def put(row, verify=False):
+        path, body = payload(row)
+        request(UPSERT_METHOD, path, json=body)
+        if verify:
+            saved = request(READ_METHOD, path)
+            if not isinstance(saved, dict) or not all(field in saved for field in FIELDS):
+                raise RuntimeError("PUT accepted but GET did not return all six catalog fields")
+            if validate(tuple(saved[field] for field in FIELDS)) != validate(row):
+                raise RuntimeError("First upsert read-back mismatch. Stopping before parallel writes.")
 
     print("Checking REST login before downloading IMDb files")
     auth()
@@ -247,9 +327,10 @@ def main():
                 missing=set((TITLE_KEY,YEAR,IMDB_ID,KIND,RATING,VOTES)).difference(entry)
                 if missing: raise ValueError(f"Missing REST fields: {sorted(missing)}")
             if dry:
-                sample=list(itertools.islice(matches(folder), BATCH_SIZE))
+                sample=list(itertools.islice(stage(folder), BATCH_SIZE))
+                for row in sample: payload(row)
                 if not sample: raise ValueError('No matching titles')
-                print('Read catalog and parsed sample. No writes.')
+                print('Validated datasets and built sample requests. No writes.')
                 return
             previous=len(old)
             for a in items:
@@ -264,14 +345,14 @@ def main():
         print('Existing title keys:',len(old))
         changed=total=0
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-            stream=matches(folder)
+            stream=stage(folder)
             for batch in iter(lambda:list(itertools.islice(stream, BATCH_SIZE)),[]):
                 todo=[r for r in batch if old.get(r[:3])!=(r[3],float(r[4]),r[5])]
                 if todo and changed == 0:
                     print("Checking write access with first real upsert")
-                    put(todo.pop(0))
+                    put(todo.pop(0), verify=True)
                     changed += 1
-                    print("First upsert succeeded")
+                    print("First upsert verified")
                 for start in range(0, len(todo), MAX_WORKERS):
                     for _ in pool.map(put, todo[start:start + MAX_WORKERS]):
                         changed += 1
