@@ -1,6 +1,8 @@
 """Monthly IMDb synchronization through MySQL REST Service."""
 import os
 
+SCRIPT_VERSION = "mrs-diagnostic-5"
+
 # ===== CONFIGURATION AND CONSTANTS =====
 # API origin example: https://imdb-api.bringmyworld.tech
 # MySQL REST Service. Credentials come from the IMDB_API_AUTH secret at runtime.
@@ -45,9 +47,9 @@ ITEMS = 'items'
 HAS_MORE = 'hasMore'
 LIMIT_PARAM = 'limit'
 OFFSET_PARAM = 'offset'
-TITLE_KEY = 'title_key'
-YEAR = 'release_year'
-IMDB_ID = 'imdb_id'
+TITLE_KEY = 'titleKey'
+YEAR = 'releaseYear'
+IMDB_ID = 'imdbId'
 KIND = 'kind'
 RATING = 'rating'
 VOTES = 'votes'
@@ -121,6 +123,7 @@ def matches(folder):
 
 def main():
     import requests
+    print(f"IMDb sync {SCRIPT_VERSION} | commit {os.getenv('GITHUB_SHA', 'local')}",flush=True)
     base = IMDB_API_URL
     url = urlsplit(base)
     if url.scheme != REQUIRED_SCHEME or not url.hostname or url.username is not None or url.path or url.query or url.fragment:
@@ -171,31 +174,46 @@ def main():
             try:
                 r=local.client.request(method,base+path,headers={AUTH_HEADER:token},
                                        timeout=API_TIMEOUT,allow_redirects=FOLLOW_REDIRECTS,**kwargs)
-                if r.status_code == UNAUTHORIZED:
+                if r.status_code not in SUCCESS_CODES:
+                    ray = r.headers.get("CF-Ray", "-")
+                    mitigation = r.headers.get("CF-Mitigated", "-")
+                    mime = r.headers.get("Content-Type", "-").split(";")[0]
+                    reason = "Cloudflare challenge" if mitigation == "challenge" else "Catalog request failed"
+                    if "json" in mime:
+                        try:
+                            error = r.json()
+                            if isinstance(error, dict):
+                                for field in ("code", "errorCode", "title", "detail", "message"):
+                                    value = error.get(field)
+                                    if isinstance(value, (str, int)):
+                                        text = " ".join(str(value).split())
+                                        for secret in (token, token.removeprefix(TOKEN_PREFIX), password):
+                                            if secret:
+                                                text = text.replace(secret, "[redacted]")
+                                        if not any(k in text.lower() for k in ("password", "bearer ", "accesstoken")):
+                                            reason += f" | {field}={text[:240]}"
+                        except ValueError:
+                            pass
+                    diagnostic = (f"{method} {sync} HTTP {r.status_code} | attempt {attempt+1}/{MAX_ATTEMPTS} | "
+                                  f"{reason} | Content-Type={mime} CF-Ray={ray} CF-Mitigated={mitigation} "
+                                  f"Retry-After={r.headers.get('Retry-After','-')}")
+                    print(diagnostic, flush=True)
+                    if attempt == MAX_ATTEMPTS - 1 or (r.status_code != UNAUTHORIZED and r.status_code not in RETRY_CODES):
+                        raise RuntimeError(diagnostic)
+                if r.status_code == UNAUTHORIZED and attempt < MAX_ATTEMPTS - 1:
                     with lock:
                         if token==session.headers[AUTH_HEADER]: auth()
                     continue
                 if r.status_code in SUCCESS_CODES:
                     return r.json() if r.content else {}
-                if r.status_code not in RETRY_CODES:
-                    ray = r.headers.get("CF-Ray", "-")
-                    mitigation = r.headers.get("CF-Mitigated", "-")
-                    mime = r.headers.get("Content-Type", "-").split(";")[0]
-                    reason = "Cloudflare challenge" if mitigation == "challenge" else "Check proxy events and REST permissions"
-                    if "json" in mime:
-                        try:
-                            error = r.json()
-                            if isinstance(error, dict):
-                                code = str(error.get("code", error.get("errorCode", "")))
-                                if code.isdecimal() and len(code)<10:
-                                    reason += f" | API code={code}"
-                        except ValueError:
-                            pass
-                    raise RuntimeError(f"{method} {sync} HTTP {r.status_code} | {reason} | Content-Type={mime} CF-Ray={ray} CF-Mitigated={mitigation}")
-            except requests.RequestException:
-                if attempt == MAX_ATTEMPTS - 1: raise
-            time.sleep(BACKOFF_BASE**attempt)
-        raise RuntimeError('Catalog request retries exhausted')
+                delay = r.headers.get("Retry-After", "")
+            except requests.RequestException as exc:
+                print(f"{method} attempt {attempt+1}: {type(exc).__name__}", flush=True)
+                if attempt == MAX_ATTEMPTS - 1:
+                    raise RuntimeError(f"{method} failed: {type(exc).__name__}") from None
+                delay = ""
+            time.sleep(min(120,int(delay)) if delay.isdigit() else BACKOFF_BASE**attempt)
+        raise RuntimeError(f'{method} did not complete after {MAX_ATTEMPTS} attempts')
 
     def put(row):
         k,y,i,kind,rating,votes=row
