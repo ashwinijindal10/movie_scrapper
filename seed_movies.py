@@ -1,4 +1,5 @@
 import json
+import unicodedata
 import os
 import re
 from datetime import datetime, timezone
@@ -15,6 +16,100 @@ from urllib3.util import Retry
 from requests.adapters import HTTPAdapter
 
 # Configuration holding defaults and thread setups
+IMDB_API_URL = os.getenv("IMDB_API_URL", "").strip().rstrip("/")
+IMDB_API_AUTH = os.getenv("IMDB_API_AUTH", "")  # username|password
+IMDB_TIMEOUT = (5, 15)
+IMDB_YEAR = re.compile(r"\s*[\[(]((?:18|19|20)[0-9]{2})[\])]|\s+((?:18|19|20)[0-9]{2})$")
+
+
+def lookup_key(name):
+    # Keep normalization identical to imdb_sync.py. Ignore release descriptors after year.
+    matches = list(IMDB_YEAR.finditer(name.strip()))
+    if not matches:
+        return None
+    match = matches[-1]
+    title = unicodedata.normalize("NFKD", name.strip()[:match.start()]).lower()
+    title = "".join(c if c.isalnum() else " " for c in title
+                    if not unicodedata.category(c).startswith("M"))
+    title = " ".join(title.split())
+    return (title, int(match.group(1) or match.group(2))) if title else None
+
+
+def enrich_ratings(rows):
+    base = IMDB_API_URL
+    user, _, password = IMDB_API_AUTH.partition("|")
+    if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", base) or not user or not password:
+        print("IMDb skipped: check IMDB_API_URL and IMDB_API_AUTH.")
+        return
+    groups = {}
+    for row in rows:
+        key = lookup_key(row["name"])
+        if key:
+            groups.setdefault(key, []).append(row)
+    if not groups:
+        return
+    # Never share scraper sessions, headers or cookies with the authenticated catalog.
+    with requests.Session() as api:
+        def login():
+            response = api.post(base + "/api/authentication/login", json={
+                "username": user, "password": password, "authApp": "ImdbMysqlAuth",
+                "sessionType": "bearer"}, timeout=IMDB_TIMEOUT, allow_redirects=False)
+            if response.status_code != 200:
+                raise ValueError("Login failed")
+            token = response.json()["accessToken"]
+            if not isinstance(token, str) or not token.strip():
+                raise ValueError("Invalid token")
+            return {"Authorization": "Bearer " + token}
+
+        matched = errors = consecutive = 0
+        try:
+            headers = login()
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            print("IMDb login failed. Keeping previous ratings.")
+            return
+        for (title, year), targets in groups.items():
+            params = {"q": json.dumps({"titleKey": title, "releaseYear": year}), "limit": 50}
+            try:
+                for attempt in range(2):
+                    response = api.get(base + "/api/imdb/catalog/", headers=headers,
+                                       params=params, timeout=IMDB_TIMEOUT, allow_redirects=False)
+                    if response.status_code == 401 and not attempt:
+                        headers = login()
+                        continue
+                    break
+                if response.status_code != 200:
+                    raise ValueError("Catalog request failed")
+                page = response.json()
+                items = page["items"]
+                if not isinstance(items, list):
+                    raise ValueError("Invalid catalog result")
+                consecutive = 0
+                if page.get("hasMore"):
+                    continue
+                exact = [x for x in items if isinstance(x, dict) and x.get("titleKey") == title
+                         and str(x.get("releaseYear")) == str(year)]
+                for row in targets:
+                    choices = exact
+                    if len(choices) > 1:
+                        if re.search(r'\b(series|season|tv show)\b', row["name"], re.I):
+                            choices = [x for x in exact if x.get("kind") in ("tvSeries","tvMiniSeries")]
+                        elif re.search(r'\bmovie\b', row["name"], re.I):
+                            choices = [x for x in exact if x.get("kind") in ("movie","tvMovie")]
+                    if len(choices) != 1:
+                        continue
+                    rating = str(choices[0].get("rating"))
+                    if re.fullmatch(r"(?:[1-9](?:\.\d)?|10(?:\.0)?)", rating):
+                        row["imdb_rating"] = float(rating)
+                        matched += 1
+            except (requests.RequestException, ValueError, KeyError, TypeError):
+                errors += 1
+                consecutive += 1
+                if consecutive >= 3:
+                    print("IMDb stopped after three consecutive API errors. Existing ratings retained.")
+                    break
+        print(f"IMDb matched {matched} rows, {errors} lookup errors, {len(groups)} distinct title/year pairs.")
+
+
 class ScraperConfig:
     def __init__(self, url_template, start_page=1, limit=0, max_pages=0, delay=1.0, max_workers=5):
         # Automatically clean up and build the {page}.html template from the user's input URL
@@ -270,7 +365,7 @@ def merge_catalog(previous, movies, source, request_id, now):
         raise ValueError("Catalog source mismatch")
     catalog = {}
     defaults = dict(name="", url="", cast="", language="", length="",
-                    category="Unknown", genres="", loc="[]")
+                    category="Unknown", genres="", loc="[]", imdb_rating=None)
 
     def add(row):
         key = movie_key(row.get("name") or row.get("Name") or "")
@@ -294,6 +389,11 @@ def merge_catalog(previous, movies, source, request_id, now):
     before = catalog.copy()
     for row in movies:
         add(row)
+    # Refresh scraped titles and backfill missing ratings in the merged catalog.
+    current = {movie_key(m.get("name") or m.get("Name")) for m in movies}
+    for k in list(catalog):
+        catalog[k] = catalog[k].copy()
+    enrich_ratings([r for k, r in catalog.items() if k in current or not r.get("imdb_rating")])
     updated = 0
     for key, row in catalog.items():
         if key in before and row != before[key]:
