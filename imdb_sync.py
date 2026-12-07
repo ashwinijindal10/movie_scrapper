@@ -1,7 +1,8 @@
 """Monthly IMDb synchronization through MySQL REST Service."""
+import json
 import os
 
-SCRIPT_VERSION = "mrs-validated-7"
+SCRIPT_VERSION = "mrs-bulk-10"
 
 # ===== CONFIGURATION AND CONSTANTS =====
 # API origin example: https://imdb-api.bringmyworld.tech
@@ -22,10 +23,10 @@ MAX_TITLE_LENGTH = 512
 
 # Processing and network settings. Timeouts are (connect, read) in seconds.
 PAGE_SIZE = 1000
-BATCH_SIZE = 1000
-MAX_WORKERS = 12
+BATCH_SIZE = 500
+BULK_PATH = "/api/imdb/bulkUpsert"
 MAX_ATTEMPTS = 5
-LOG_INTERVAL = 10000
+LOG_INTERVAL = 1000
 CHUNK_SIZE = 1024 * 1024
 LOGIN_TIMEOUT = (15, 120)
 API_TIMEOUT = (15, 90)
@@ -39,7 +40,7 @@ TOKEN_FIELD = 'accessToken'
 AUTH_HEADER = 'Authorization'
 TOKEN_PREFIX = 'Bearer '
 READ_METHOD = 'GET'
-UPSERT_METHOD = 'PUT'
+UPSERT_METHOD = 'POST'
 REQUIRED_SCHEME = 'https'
 
 # REST response and column names
@@ -105,10 +106,10 @@ import gzip
 import itertools
 import sqlite3
 import tempfile
-import threading
+
 import time
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
+
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -230,17 +231,11 @@ def main():
         if not isinstance(token,str) or not token.strip(): raise ValueError("Missing access token")
         session.headers[AUTH_HEADER]=TOKEN_PREFIX+token
 
-    local=threading.local()
-    lock=threading.Lock()
-
-    def request(method, path, **kwargs):
-        if not hasattr(local,'client'):
-            local.client=requests.Session()
+    def request(method, path, record="", **kwargs):
         for attempt in range(MAX_ATTEMPTS):
-            with lock:
-                token=session.headers[AUTH_HEADER]
+            token=session.headers[AUTH_HEADER]
             try:
-                r=local.client.request(method,base+path,headers={AUTH_HEADER:token},
+                r=session.request(method,base+path,headers={AUTH_HEADER:token},
                                        timeout=API_TIMEOUT,allow_redirects=FOLLOW_REDIRECTS,**kwargs)
                 if r.status_code not in SUCCESS_CODES:
                     ray = r.headers.get("CF-Ray", "-")
@@ -262,15 +257,14 @@ def main():
                                             reason += f" | {field}={text[:240]}"
                         except ValueError:
                             pass
-                    diagnostic = (f"{method} {sync} HTTP {r.status_code} | attempt {attempt+1}/{MAX_ATTEMPTS} | "
+                    diagnostic = (f"{method} {BULK_PATH if path == BULK_PATH else sync} {record} HTTP {r.status_code} | attempt {attempt+1}/{MAX_ATTEMPTS} | "
                                   f"{reason} | Content-Type={mime} CF-Ray={ray} CF-Mitigated={mitigation} "
                                   f"Retry-After={r.headers.get('Retry-After','-')}")
                     print(diagnostic, flush=True)
                     if attempt == MAX_ATTEMPTS - 1 or (r.status_code != UNAUTHORIZED and r.status_code not in RETRY_CODES):
                         raise RuntimeError(diagnostic)
                 if r.status_code == UNAUTHORIZED and attempt < MAX_ATTEMPTS - 1:
-                    with lock:
-                        if token==session.headers[AUTH_HEADER]: auth()
+                    auth()
                     continue
                 if r.status_code in SUCCESS_CODES:
                     if method == UPSERT_METHOD and not r.content:
@@ -283,22 +277,27 @@ def main():
                         raise RuntimeError("Expected JSON from catalog") from None
                 delay = r.headers.get("Retry-After", "")
             except requests.RequestException as exc:
-                print(f"{method} attempt {attempt+1}: {type(exc).__name__}", flush=True)
+                print(f"{method} {record} attempt {attempt+1}: {type(exc).__name__}", flush=True)
                 if attempt == MAX_ATTEMPTS - 1:
-                    raise RuntimeError(f"{method} failed: {type(exc).__name__}") from None
+                    raise RuntimeError(f"{method} {record} failed: {type(exc).__name__}") from None
                 delay = ""
             time.sleep(min(120,int(delay)) if delay.isdigit() else BACKOFF_BASE**attempt)
         raise RuntimeError(f'{method} did not complete after {MAX_ATTEMPTS} attempts')
 
-    def put(row, verify=False):
-        path, body = payload(row)
-        request(UPSERT_METHOD, path, json=body)
-        if verify:
-            saved = request(READ_METHOD, path)
-            if not isinstance(saved, dict) or not all(field in saved for field in FIELDS):
-                raise RuntimeError("PUT accepted but GET did not return all six catalog fields")
-            if validate(tuple(saved[field] for field in FIELDS)) != validate(row):
-                raise RuntimeError("First upsert read-back mismatch. Stopping before parallel writes.")
+    def send(batch, number):
+        docs = [payload(row)[1] for row in batch]
+        # MRS binds records to LONGTEXT. Serialize the inner array exactly once.
+        body = {"records": json.dumps(docs, ensure_ascii=False, allow_nan=False)}
+        label = f"batch={number} rows={len(batch)} first={batch[0][2]} last={batch[-1][2]}"
+        reply = request(UPSERT_METHOD, BULK_PATH, record=label, json=body)
+        if isinstance(reply, dict) and any(reply.get(k) for k in ("error","errors","errorCode")):
+            raise RuntimeError(f"Procedure reported failure: {label}")
+        if number == 1:
+            for row in (batch[:1] + (batch[-1:] if len(batch)>1 else [])):
+                saved = request(READ_METHOD, payload(row)[0])
+                if validate(tuple(saved[f] for f in FIELDS)) != validate(row):
+                    raise RuntimeError(f"Read-back failed for {row[2]}")
+            print("First batch boundary records verified", flush=True)
 
     print("Checking REST login before downloading IMDb files")
     auth()
@@ -343,22 +342,23 @@ def main():
             if len(old)==previous: raise ValueError('Catalog pagination did not advance')
             offset+=len(items)
         print('Existing title keys:',len(old))
-        changed=total=0
-        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-            stream=stage(folder)
-            for batch in iter(lambda:list(itertools.islice(stream, BATCH_SIZE)),[]):
-                todo=[r for r in batch if old.get(r[:3])!=(r[3],float(r[4]),r[5])]
-                if todo and changed == 0:
-                    print("Checking write access with first real upsert")
-                    put(todo.pop(0), verify=True)
-                    changed += 1
-                    print("First upsert verified")
-                for start in range(0, len(todo), MAX_WORKERS):
-                    for _ in pool.map(put, todo[start:start + MAX_WORKERS]):
-                        changed += 1
-                total+=len(batch)
-                if total % LOG_INTERVAL==0: print('Checked',total,'upserted',changed)
+        changed = total = number = 0
+        pending = []
+        for row in stage(folder):
+            total += 1
+            if old.get(row[:3]) == (row[3],float(row[4]),row[5]):
+                continue
+            pending.append(row)
+            if len(pending) == BATCH_SIZE:
+                number += 1
+                send(pending, number)
+                changed += len(pending)
+                print(f"Batch {number} accepted, submitted {changed}", flush=True)
+                pending.clear()
+        if pending:
+            send(pending, number+1)
+            changed += len(pending)
         if not total: raise ValueError('No matching titles')
-        print('Checked',total,'upserted',changed,'unchanged',total-changed)
+        print('Checked',total,'submitted',changed,'unchanged',total-changed)
 
 if __name__=='__main__': main()
