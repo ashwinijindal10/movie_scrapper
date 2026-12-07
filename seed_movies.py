@@ -18,6 +18,9 @@ from requests.adapters import HTTPAdapter
 # Configuration holding defaults and thread setups
 IMDB_API_URL = os.getenv("IMDB_API_URL", "").strip().rstrip("/")
 IMDB_API_AUTH = os.getenv("IMDB_API_AUTH", "")  # username|password
+IMDB_AUTH_APP = "ImdbMysqlAuth"
+IMDB_LOGIN_PATH = "/api/authentication/login"
+IMDB_CATALOG_PATH = "/api/imdb/catalog/"
 IMDB_TIMEOUT = (5, 15)
 IMDB_YEAR = re.compile(r"\s*[\[(]((?:18|19|20)[0-9]{2})[\])]|\s+((?:18|19|20)[0-9]{2})$")
 
@@ -51,8 +54,8 @@ def enrich_ratings(rows):
     # Never share scraper sessions, headers or cookies with the authenticated catalog.
     with requests.Session() as api:
         def login():
-            response = api.post(base + "/api/authentication/login", json={
-                "username": user, "password": password, "authApp": "ImdbMysqlAuth",
+            response = api.post(base + IMDB_LOGIN_PATH, json={
+                "username": user, "password": password, "authApp": IMDB_AUTH_APP,
                 "sessionType": "bearer"}, timeout=IMDB_TIMEOUT, allow_redirects=False)
             if response.status_code != 200:
                 raise ValueError("Login failed")
@@ -71,7 +74,7 @@ def enrich_ratings(rows):
             params = {"q": json.dumps({"titleKey": title, "releaseYear": year}), "limit": 50}
             try:
                 for attempt in range(2):
-                    response = api.get(base + "/api/imdb/catalog/", headers=headers,
+                    response = api.get(base + IMDB_CATALOG_PATH, headers=headers,
                                        params=params, timeout=IMDB_TIMEOUT, allow_redirects=False)
                     if response.status_code == 401 and not attempt:
                         headers = login()
