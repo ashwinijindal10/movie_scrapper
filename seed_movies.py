@@ -38,8 +38,26 @@ def lookup_key(name):
     return (title, int(match.group(1) or match.group(2))) if title else None
 
 
+def resolve_matches(row, exact):
+    """Use category first, then release descriptors. Never guess between peers."""
+    if len(exact) <= 1:
+        return exact
+    name = row.get("name") or row.get("Name") or ""
+    year = IMDB_YEAR.search(name)
+    descriptors = name[year.end():] if year else ""
+    for hint in (row.get("category"), descriptors):
+        text = re.sub(r"[-_]+", " ", str(hint or "")).lower()
+        series = bool(re.search(r"\b(?:series|webseries|miniseries|seasons?|episodes?|tv\s*shows?|s\d{1,2}(?:e\d+)?)\b", text))
+        movie = bool(re.search(r"\b(?:movies?|films?)\b", text))
+        if movie == series:
+            continue
+        kinds = ("movie", "tvMovie") if movie else ("tvSeries", "tvMiniSeries")
+        return [item for item in exact if item.get("kind") in kinds]
+    return exact
+
+
 def enrich_ratings(rows):
-    print(f"IMDb lookup v3: {len(rows)} candidate rows", flush=True)
+    print(f"IMDb lookup v4: {len(rows)} candidate rows", flush=True)
     base = IMDB_API_URL
     user, _, password = IMDB_API_AUTH.partition("|")
     if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", base) or not user or not password:
@@ -140,12 +158,7 @@ def enrich_ratings(rows):
                     ambiguous += len(targets)
                     continue
                 for row in targets:
-                    choices = exact
-                    if len(choices) > 1:
-                        if re.search(r'\b(series|season|tv show)\b', row["name"], re.I):
-                            choices = [x for x in exact if x.get("kind") in ("tvSeries","tvMiniSeries")]
-                        elif re.search(r'\bmovie\b', row["name"], re.I):
-                            choices = [x for x in exact if x.get("kind") in ("movie","tvMovie")]
+                    choices = resolve_matches(row, exact)
                     if len(choices) != 1:
                         ambiguous += 1
                         continue
