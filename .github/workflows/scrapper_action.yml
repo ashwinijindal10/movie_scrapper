@@ -37,6 +37,7 @@ concurrency:
 
 jobs:
   seed:
+    environment: Main
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -55,6 +56,8 @@ jobs:
       - name: Run parser and build result
         env:
           SOURCE: ${{ inputs.source }}
+          IMDB_API_URL: ${{ vars.IMDB_API_URL }}
+          IMDB_API_AUTH: ${{ secrets.IMDB_API_AUTH }}
           SEED_URL: ${{ inputs.seed_url }}
           START_PAGE: ${{ inputs.start_page }}
           MAX_PAGES: ${{ inputs.max_pages }}
