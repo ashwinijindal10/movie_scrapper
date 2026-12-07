@@ -369,7 +369,15 @@ def scrape_all(config):
         return False
 
     # Parse the starting page
-    add_raw_items(parse_listing_page_movies(first_soup, first_response.url))
+    def collect(page, response, soup):
+        items = parse_listing_page_movies(soup, response.url)
+        before = len(raw_movies_list)
+        add_raw_items(items)
+        print(f"[page {page}] HTTP {response.status_code} final={urlsplit(response.url).path} "
+              f"parsed={len(items)} added={len(raw_movies_list)-before} total={len(raw_movies_list)}", flush=True)
+        return bool(items)
+
+    collect(config.start_page, first_response, first_soup)
     if not raw_movies_list:
         from collections import Counter
         links = first_soup.select("a[href]")
@@ -385,14 +393,19 @@ def scrape_all(config):
             time.sleep(config.delay)
             p_url = config.url_template.format(page=page)
             res = session.get(p_url, timeout=15)
-            if res.status_code == 200:
-                parsed_items = parse_listing_page_movies(BeautifulSoup(res.text, "html.parser"), p_url)
-                if not parsed_items:
-                    break
-                add_raw_items(parsed_items)
+            if res.status_code != 200:
+                print(f"[page {page}] HTTP {res.status_code}, skipped", flush=True)
+                continue
+            if not collect(page, res, BeautifulSoup(res.text, "html.parser")):
+                if config.max_pages > 0:
+                    print(f"[page {page}] No matching links, checking next configured page")
+                    continue
+                print(f"[page {page}] No matching links, ending automatic pagination")
+                break
         except Exception as e:
             print(f"[!] Skipping catalog page {page} due to failure: {e}")
 
+    print(f"[pagination] unique={len(raw_movies_list)} limit={config.limit} max_pages={config.max_pages}", flush=True)
     final_limit = config.limit if config.limit > 0 else len(raw_movies_list)
     target_movies = raw_movies_list[:final_limit]
     print(f"[*] Base metadata acquired. Now resolving deep details for {len(target_movies)} movies/shows using {config.max_workers} threads.")
