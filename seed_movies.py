@@ -4,7 +4,7 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode, quote
 
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -30,7 +30,7 @@ def lookup_key(name):
     matches = list(IMDB_YEAR.finditer(name.strip()))
     if not matches:
         return None
-    match = matches[-1]
+    match = next((m for m in matches if m.group(1)), matches[-1])
     title = unicodedata.normalize("NFKD", name.strip()[:match.start()]).lower()
     title = "".join(c if c.isalnum() else " " for c in title
                     if not unicodedata.category(c).startswith("M"))
@@ -39,17 +39,19 @@ def lookup_key(name):
 
 
 def enrich_ratings(rows):
+    print(f"IMDb lookup v3: {len(rows)} candidate rows", flush=True)
     base = IMDB_API_URL
     user, _, password = IMDB_API_AUTH.partition("|")
     if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", base) or not user or not password:
-        print("IMDb skipped: check IMDB_API_URL and IMDB_API_AUTH.")
-        return
+        raise SystemExit("IMDb configuration invalid. Check Main variable IMDB_API_URL (HTTPS origin) and secret IMDB_API_AUTH (username|password).")
     groups = {}
     for row in rows:
         key = lookup_key(row["name"])
         if key:
             groups.setdefault(key, []).append(row)
+    print(f"IMDb distinct keys={len(groups)}, unparsed={len(rows)-sum(map(len,groups.values()))}")
     if not groups:
+        print("IMDb warning: no title/year could be extracted.")
         return
     # Never share scraper sessions, headers or cookies with the authenticated catalog.
     with requests.Session() as api:
@@ -57,6 +59,7 @@ def enrich_ratings(rows):
             response = api.post(base + IMDB_LOGIN_PATH, json={
                 "username": user, "password": password, "authApp": IMDB_AUTH_APP,
                 "sessionType": "bearer"}, timeout=IMDB_TIMEOUT, allow_redirects=False)
+            print(f"IMDb login HTTP {response.status_code}")
             if response.status_code != 200:
                 raise ValueError("Login failed")
             token = response.json()["accessToken"]
@@ -64,33 +67,78 @@ def enrich_ratings(rows):
                 raise ValueError("Invalid token")
             return {"Authorization": "Bearer " + token}
 
-        matched = errors = consecutive = 0
+        class FilterRejected(ValueError):
+            pass
+
+        headers = {}
+        def fetch(params):
+            # Use compact JSON and percent-encode spaces, including spaces inside titleKey.
+            nonlocal headers
+            for attempt in range(2):
+                response = api.get(base + IMDB_CATALOG_PATH, headers=headers,
+                                   params=urlencode(params, quote_via=quote),
+                                   timeout=IMDB_TIMEOUT, allow_redirects=False)
+                if response.status_code != 401 or attempt:
+                    break
+                headers = login()
+            if response.status_code != 200:
+                print(f"IMDb catalog HTTP {response.status_code} type={response.headers.get('Content-Type')} ray={response.headers.get('CF-Ray')} mitigation={response.headers.get('CF-Mitigated')}")
+                if response.status_code in (400,422):
+                    raise FilterRejected()
+                raise ValueError("catalog HTTP error")
+            page = response.json()
+            if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+                raise ValueError("catalog format")
+            return page
+
+        title_only = False
+        def search(title, year):
+            nonlocal title_only
+            q = json.dumps({"titleKey":title,"releaseYear":year},separators=(",",":"),ensure_ascii=False)
+            if not title_only:
+                try:
+                    page = fetch({"q":q,"limit":50})
+                except FilterRejected:
+                    print("IMDb combined filter rejected. Trying title filter with local year check.")
+                    title_only = True
+            if title_only:
+                q = json.dumps({"titleKey": title}, separators=(",",":"),ensure_ascii=False)
+                page = fetch({"q":q,"limit":50})
+            exact = [x for x in page["items"] if isinstance(x,dict) and
+                     x.get("titleKey")==title and str(x.get("releaseYear"))==str(year)]
+            if any(not isinstance(x,dict) or x.get("titleKey") != title for x in page["items"]):
+                print("IMDb API returned unrelated titles")
+                raise ValueError("filter returned unrelated rows")
+            return exact, page.get("hasMore",False)
+
+        stage = "login"
         try:
             headers = login()
-        except (requests.RequestException, ValueError, KeyError, TypeError):
-            print("IMDb login failed. Keeping previous ratings.")
-            return
-        for (title, year), targets in groups.items():
-            params = {"q": json.dumps({"titleKey": title, "releaseYear": year}), "limit": 50}
+            stage = "read first catalog row"
+            sample = fetch({"limit":1})["items"]
+            if not sample:
+                raise SystemExit("IMDb catalog returned zero rows. Check the sync and reader permissions.")
+            stage = "verify titleKey and releaseYear filter"
+            probe = sample[0]
+            if not search(probe["titleKey"], int(probe["releaseYear"]))[0]:
+                raise SystemExit("IMDb filter failed to find a known catalog row.")
+            print("IMDb catalog filter verified")
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            raise SystemExit(f"IMDb failed during {stage} ({type(exc).__name__}). Previous output preserved.") from None
+
+        matched = errors = consecutive = missing = ambiguous = invalid = 0
+        for index, ((title, year), targets) in enumerate(groups.items()):
             try:
-                for attempt in range(2):
-                    response = api.get(base + IMDB_CATALOG_PATH, headers=headers,
-                                       params=params, timeout=IMDB_TIMEOUT, allow_redirects=False)
-                    if response.status_code == 401 and not attempt:
-                        headers = login()
-                        continue
-                    break
-                if response.status_code != 200:
-                    raise ValueError("Catalog request failed")
-                page = response.json()
-                items = page["items"]
-                if not isinstance(items, list):
-                    raise ValueError("Invalid catalog result")
+                exact, more = search(title, year)
+                if index < 5:
+                    print(f"IMDb sample {title[:80]!r} ({year}): {len(exact)} exact matches")
                 consecutive = 0
-                if page.get("hasMore"):
+                if not exact:
+                    missing += len(targets)
                     continue
-                exact = [x for x in items if isinstance(x, dict) and x.get("titleKey") == title
-                         and str(x.get("releaseYear")) == str(year)]
+                if more:
+                    ambiguous += len(targets)
+                    continue
                 for row in targets:
                     choices = exact
                     if len(choices) > 1:
@@ -99,17 +147,24 @@ def enrich_ratings(rows):
                         elif re.search(r'\bmovie\b', row["name"], re.I):
                             choices = [x for x in exact if x.get("kind") in ("movie","tvMovie")]
                     if len(choices) != 1:
+                        ambiguous += 1
                         continue
                     rating = str(choices[0].get("rating"))
                     if re.fullmatch(r"(?:[1-9](?:\.\d)?|10(?:\.0)?)", rating):
                         row["imdb_rating"] = float(rating)
                         matched += 1
-            except (requests.RequestException, ValueError, KeyError, TypeError):
+                    else:
+                        invalid += 1
+            except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+                print(f"IMDb lookup failed for {title[:80]!r} ({year}): {type(exc).__name__}")
                 errors += 1
                 consecutive += 1
                 if consecutive >= 3:
                     print("IMDb stopped after three consecutive API errors. Existing ratings retained.")
                     break
+        print(f"IMDb no match={missing}, ambiguous={ambiguous}, invalid rating={invalid}")
+        if errors and not matched:
+            raise SystemExit("IMDb lookup errors with zero matches. Previous output preserved.")
         print(f"IMDb matched {matched} rows, {errors} lookup errors, {len(groups)} distinct title/year pairs.")
 
 
