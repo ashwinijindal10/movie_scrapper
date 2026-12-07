@@ -23,7 +23,7 @@ MAX_TITLE_LENGTH = 512
 
 # Processing and network settings. Timeouts are (connect, read) in seconds.
 PAGE_SIZE = 1000
-BATCH_SIZE = 500
+BATCH_SIZE = 5000
 BULK_PATH = "/api/imdb/bulkUpsert"
 MAX_ATTEMPTS = 5
 LOG_INTERVAL = 1000
